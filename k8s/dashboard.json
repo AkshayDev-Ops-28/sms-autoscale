@@ -15,8 +15,8 @@
   {
    "id": 1,
    "type": "timeseries",
-   "title": "Pods: ready vs desired replicas",
-   "description": "",
+   "title": "Pods: ready vs desired replicas vs model",
+   "description": "Model need = ceil(rate / 6 req/s per pod), capped at 3",
    "datasource": {
     "type": "prometheus",
     "uid": "prometheus"
@@ -35,12 +35,58 @@
       "fillOpacity": 8
      }
     },
-    "overrides": []
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "ready pods"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "green"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "desired (KEDA/HPA)"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "blue"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "pods the model needs (live rate)"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "purple"
+        }
+       }
+      ]
+     }
+    ]
    },
    "targets": [
     {
      "refId": "A",
-     "expr": "kube_deployment_status_replicas_ready{deployment=\"sms-spam\"}",
+     "expr": "max(kube_deployment_status_replicas_ready{deployment=\"sms-spam\"})",
      "legendFormat": "ready pods",
      "datasource": {
       "type": "prometheus",
@@ -49,8 +95,17 @@
     },
     {
      "refId": "B",
-     "expr": "kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler=\"keda-hpa-sms-spam-scaler\"}",
+     "expr": "max(kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler=\"keda-hpa-sms-spam-scaler\"})",
      "legendFormat": "desired (KEDA/HPA)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "clamp_max(ceil(sum(rate(sms_requests_total[20s])) / 6), 3)",
+     "legendFormat": "pods the model needs (live rate)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
@@ -95,7 +150,7 @@
     },
     {
      "refId": "B",
-     "expr": "max(predicted_rps) offset 45s",
+     "expr": "max(predicted_rps offset 45s)",
      "legendFormat": "forecast made 45s earlier",
      "datasource": {
       "type": "prometheus",
@@ -300,6 +355,116 @@
      "refId": "B",
      "expr": "max(forecast_model_ready)",
      "legendFormat": "model in use (1) / fallback (0)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "timeseries",
+   "title": "Load vs model capacity",
+   "description": "Load above the capacity line means the pods are behind; scaling should keep it below.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 30,
+    "w": 12,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "reqps",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(rate(sms_requests_total[20s]))",
+     "legendFormat": "actual req/s",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "6 * max(kube_deployment_status_replicas_ready{deployment=\"sms-spam\"})",
+     "legendFormat": "capacity of ready pods (6 req/s each)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "18",
+     "legendFormat": "max capacity (3 pods)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "type": "timeseries",
+   "title": "Model validation: predicted vs observed p95 latency",
+   "description": "S = 52ms x (1 + 2.2n) x (1 + 0.25k), p95 = 1.6 x mean; n from in-flight gauge, k = ready pods - 1",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "prometheus"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 30,
+    "w": 12,
+    "h": 8
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "lineWidth": 2,
+      "fillOpacity": 8
+     }
+    },
+    "overrides": []
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "1.6*0.052*(1+2.2*avg(avg_over_time(sms_inflight_requests[20s])))*(1+0.25*clamp_min(max(kube_deployment_status_replicas_ready{deployment=\"sms-spam\"})-1,0))",
+     "legendFormat": "predicted p95 (model)",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "B",
+     "expr": "histogram_quantile(0.95, sum by (le) (rate(sms_request_seconds_bucket[30s])))",
+     "legendFormat": "observed p95",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "prometheus"
+     }
+    },
+    {
+     "refId": "C",
+     "expr": "vector(1.0)",
+     "legendFormat": "deadline (1000 ms)",
      "datasource": {
       "type": "prometheus",
       "uid": "prometheus"
