@@ -14,23 +14,31 @@ BETA = 0.25          # slowdown per extra busy pod
 P95_RATIO = 1.6      # measured p95 / mean
 DEADLINE_S = 1.0     # normal-class deadline
 
-READY = 'kube_deployment_status_replicas_ready{deployment="sms-spam"}'
+# max(...) merges the duplicate series that appear when kube-state-metrics restarts
+READY = 'max(kube_deployment_status_replicas_ready{deployment="sms-spam"})'
+DESIRED = 'max(kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler="keda-hpa-sms-spam-scaler"})'
 LIVE_RATE = "sum(rate(sms_requests_total[20s]))"
 # n = other in-flight requests per pod (avg in-flight minus the request itself)
 # k = other busy pods = ready pods - 1
 PRED_P95 = (
     f"{P95_RATIO}*{S0_S}"
-    f"*(1+{RR}*clamp_min(avg(avg_over_time(sms_inflight_requests[20s]))-1,0))"
-    f"*(1+{BETA}*clamp_min(max({READY})-1,0))"
+    f"*(1+{RR}*avg(avg_over_time(sms_inflight_requests[20s])))"
+    f"*(1+{BETA}*clamp_min({READY}-1,0))"
 )
 OBS_P95 = "histogram_quantile(0.95, sum by (le) (rate(sms_request_seconds_bucket[30s])))"
 
 
-def panel(pid, title, targets, unit, x, y, w=12, h=8, desc=""):
+def panel(pid, title, targets, unit, x, y, w=12, h=8, desc="", colors=None):
+    # colors: {legend name: Grafana colour name}, pinned so a series keeps its colour
+    overrides = [
+        {"matcher": {"id": "byName", "options": name},
+         "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": col}}]}
+        for name, col in (colors or {}).items()
+    ]
     return {
         "id": pid, "type": "timeseries", "title": title, "description": desc, "datasource": DS,
         "gridPos": {"x": x, "y": y, "w": w, "h": h},
-        "fieldConfig": {"defaults": {"unit": unit, "custom": {"lineWidth": 2, "fillOpacity": 8}}, "overrides": []},
+        "fieldConfig": {"defaults": {"unit": unit, "custom": {"lineWidth": 2, "fillOpacity": 8}}, "overrides": overrides},
         "targets": [{"refId": chr(65 + i), "expr": e, "legendFormat": l, "datasource": DS}
                     for i, (e, l) in enumerate(targets)],
     }
@@ -39,9 +47,10 @@ def panel(pid, title, targets, unit, x, y, w=12, h=8, desc=""):
 panels = [
     panel(1, "Pods: ready vs desired replicas vs model", [
         (READY, "ready pods"),
-        ('kube_horizontalpodautoscaler_status_desired_replicas{horizontalpodautoscaler="keda-hpa-sms-spam-scaler"}', "desired (KEDA/HPA)"),
+        (DESIRED, "desired (KEDA/HPA)"),
         (f"clamp_max(ceil({LIVE_RATE} / {THRESHOLD}), {MAX_PODS})", "pods the model needs (live rate)"),
-    ], "short", 0, 0, desc=f"Model need = ceil(rate / {THRESHOLD} req/s per pod), capped at {MAX_PODS}"),
+    ], "short", 0, 0, desc=f"Model need = ceil(rate / {THRESHOLD} req/s per pod), capped at {MAX_PODS}",
+        colors={"ready pods": "green", "desired (KEDA/HPA)": "blue", "pods the model needs (live rate)": "purple"}),
     panel(2, "Traffic: actual vs forecast (aligned to the time it predicts)", [
         (LIVE_RATE, "actual req/s"),
         ("max(predicted_rps offset 45s)", "forecast made 45s earlier"),
