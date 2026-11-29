@@ -1,6 +1,6 @@
 """Repeatable wave-shaped traffic for the SMS spam service.
 
-Each simulated user sends ~2 req/s, so RPS ~= 2 x users.
+Arrivals are Poisson: each simulated user averages 2 req/s, so lambda ~= 2 x users per second.
 Every request carries a deadline header (30% urgent=250 ms, 70% normal=1000 ms);
 Locust counts a response slower than its deadline as a failure => failure % = deadline-miss %.
 
@@ -14,17 +14,30 @@ import os
 import random
 import time
 
-from locust import HttpUser, LoadTestShape, constant_throughput, task
+from locust import HttpUser, LoadTestShape, task
 
 CORPUS_PATH = os.getenv("CORPUS", os.path.join("data", "sms_sample.txt"))
 with open(CORPUS_PATH, encoding="utf-8") as f:
     CORPUS = [l.strip() for l in f if l.strip()]
 
 
+RATE_PER_USER = float(os.getenv("RATE_PER_USER", "2"))  # mean req/s per user
+
+
 class SmsUser(HttpUser):
-    wait_time = constant_throughput(2)
+    """Poisson arrivals: gaps between a user's requests are exponential with mean
+    1/RATE_PER_USER. The users' streams add up to a Poisson process, so the number of
+    requests per second is Poisson(lambda) with lambda = RATE_PER_USER x active users,
+    and lambda follows the wave below."""
+
+    def wait_time(self):
+        # Schedule against the previous *arrival* time (not the end of the last response),
+        # so slow responses do not thin out the arrival process.
+        self._next += random.expovariate(RATE_PER_USER)
+        return max(0.0, self._next - time.monotonic())
 
     def on_start(self):
+        self._next = time.monotonic()
         # New TCP connection per request so kube-proxy spreads load onto freshly started pods
         self.client.headers["Connection"] = "close"
 
