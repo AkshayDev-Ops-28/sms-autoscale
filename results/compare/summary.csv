@@ -1,0 +1,9 @@
+metric,reactive,predictive,change_pct (predictive vs reactive)
+requests (approx),4803.39,4896.18,+1.9
+deadline misses (%),2.13,1.39,-34.6
+p95 mean (ms),285.03,222.39,-22.0
+p95 peak (ms),715.42,450.34,-37.1
+average ready pods,2.57,2.91,+13.1
+time under-provisioned (%),20.22,7.87,-61.1
+model MAPE vs observed p95 (%),31.03,34.97,+12.7
+"model bias, predicted - observed (ms)",-62.44,16.12,-125.8
